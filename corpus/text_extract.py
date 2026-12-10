@@ -1,6 +1,6 @@
 """Turn books, handbooks, articles and subtitle files into clean text segments.
 
-Formats: .pdf .docx .epub .html/.htm .txt/.md .srt/.vtt .csv/.jsonl
+Formats: .pdf .docx .pptx .epub .html/.htm .txt/.md .srt/.vtt .csv/.jsonl
 
 Two rules that matter more than the parsers:
 
@@ -15,11 +15,12 @@ from __future__ import annotations
 import csv
 import json
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 
-SUPPORTED = {".pdf", ".docx", ".epub", ".html", ".htm", ".txt", ".md", ".srt", ".vtt", ".csv", ".jsonl"}
+SUPPORTED = {".pdf", ".docx", ".pptx", ".epub", ".html", ".htm", ".txt", ".md", ".srt", ".vtt", ".csv", ".jsonl"}
 
 
 @dataclass
@@ -49,6 +50,8 @@ def guess_kind(path: Path) -> str:
         return "web"
     if "srt" in path.suffix or "vtt" in path.suffix:
         return "subtitle"
+    if path.suffix.lower() == ".pptx":
+        return "lesson"
     if any(w in name for w in ("ebbaluwa", "letter", "emabaluwa")):
         return "letter"
     if any(w in name for w in ("olugero", "story", "ennyimba", "poem", "ekifaananyi")):
@@ -207,8 +210,37 @@ def from_csv(path: Path) -> list[Segment]:
     return out
 
 
+def from_pptx(path: Path) -> list[Segment]:
+    """Extract text per slide in numeric slide order from a .pptx deck."""
+    out: list[Segment] = []
+    slide_re = re.compile(r"^ppt/slides/slide(\d+)\.xml$", re.IGNORECASE)
+    with zipfile.ZipFile(path) as zf:
+        numbered: list[tuple[int, str]] = []
+        for name in zf.namelist():
+            match = slide_re.match(name)
+            if match:
+                numbered.append((int(match.group(1)), name))
+        for slide_num, entry_name in sorted(numbered):
+            try:
+                root = ET.fromstring(zf.read(entry_name))
+            except ET.ParseError:
+                continue
+            paras: list[str] = []
+            for p_el in root.iter():
+                if p_el.tag.endswith("}p"):
+                    para = "".join(
+                        t.text for t in p_el.iter() if t.tag.endswith("}t") and t.text
+                    ).strip()
+                    if para:
+                        paras.append(para)
+            text = _clean("\n".join(paras))
+            if text:
+                out.append(Segment(text, f"files:{path.name}", guess_kind(path), f"slide {slide_num}"))
+    return out
+
+
 EXTRACTORS = {
-    ".pdf": from_pdf, ".docx": from_docx, ".epub": from_epub,
+    ".pdf": from_pdf, ".docx": from_docx, ".pptx": from_pptx, ".epub": from_epub,
     ".html": from_html, ".htm": from_html,
     ".txt": from_plain, ".md": from_plain,
     ".srt": from_subtitles, ".vtt": from_subtitles,

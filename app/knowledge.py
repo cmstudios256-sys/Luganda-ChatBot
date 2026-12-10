@@ -122,6 +122,28 @@ LEXICON = {
     "akasaale": ["loan", "credit"],
     "okusasula": ["pay", "payment"],
     "okutereka": ["save", "savings"],
+    "ekika": ["clan"],
+    "kika": ["clan"],
+    "ebika": ["clans", "clan"],
+    "bika": ["clans", "clan"],
+    "omuziro": ["totem"],
+    "muziro": ["totem"],
+    "akabbiro": ["totem"],
+    "omubala": ["motto"],
+    "mubala": ["motto"],
+    "omutaka": ["leader", "clan"],
+    "abataka": ["leader", "clans"],
+    "ebyafaayo": ["history", "origins", "kingdom"],
+    "byafaayo": ["history", "origins", "kingdom"],
+    "ebyafayo": ["history", "origins", "kingdom"],
+    "kabaka": ["king", "kabaka", "kingdom", "royal"],
+    "obwakabaka": ["kingdom", "royal", "buganda"],
+    "bwakabaka": ["kingdom", "royal", "buganda"],
+    "erinnya": ["name", "names"],
+    "amannya": ["names", "name"],
+    "mannya": ["names", "name"],
+    "abalangira": ["royal", "princes", "abalangira"],
+    "amasaza": ["counties", "county"],
 }
 ENGLISH_TO_LUGANDA: dict[str, list[str]] = {}
 for lug_word, english in LEXICON.items():
@@ -141,8 +163,16 @@ def _match_expr(query: str, *, max_terms: int = 18) -> str:
         terms.append(f'"{tok}"')
         if len(tok) >= 6:
             terms.append(f'"{tok[:5]}"*')
-        neighbours = (LEXICON.get(tok, []) + ENGLISH_TO_LUGANDA.get(tok, []))[:2]
-        for mapped in neighbours:
+        lookup = [tok]
+        if "'" in tok:
+            stem = tok.split("'", 1)[1]
+            if len(stem) >= 3:
+                lookup.append(stem)
+                terms.append(f'"{stem}"')
+        neighbours: list[str] = []
+        for key in lookup:
+            neighbours.extend(LEXICON.get(key, []) + ENGLISH_TO_LUGANDA.get(key, []))
+        for mapped in neighbours[:2]:
             terms.append(f'"{mapped}"')
             if len(mapped) >= 4:
                 terms.append(f'"{mapped}"*')   # cost/costs, price/prices, deliver/delivery

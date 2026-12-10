@@ -356,3 +356,140 @@ def test_parse_usfm_bible_sample(tmp_path):
     assert "mbawandiikidde" in verses[2]["text"]
     segs = group_verses(verses)
     assert all(s.kind == "bible" and s.meta.get("register") == "biblical" for s in segs)
+
+
+def test_pptx_extraction_keeps_slide_order_and_text(tmp_path):
+    import zipfile
+    from corpus.text_extract import extract
+
+    slide_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+        "<p:cSld><p:spTree><p:sp><p:txBody>"
+        "<a:p><a:r><a:t>{body}</a:t></a:r></a:p>"
+        "</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+    )
+    pptx_path = tmp_path / "noun_classes.pptx"
+    with zipfile.ZipFile(pptx_path, "w") as zf:
+        zf.writestr("ppt/slides/slide10.xml", slide_xml.format(body="Ebitabo biyulika."))
+        zf.writestr("ppt/slides/slide2.xml", slide_xml.format(body="Ekitabo kiyulika."))
+
+    segs = extract(pptx_path)
+    assert [s.locator for s in segs] == ["slide 2", "slide 10"]
+    assert segs[0].kind == "lesson"
+    assert "Ekitabo kiyulika." in segs[0].text
+    assert "Ebitabo biyulika." in segs[1].text
+
+
+def test_clean_screenshot_lines_strips_ui_and_fixes_zero_o():
+    from corpus.ocr_screenshots import clean_screenshot_lines
+
+    cleaned = clean_screenshot_lines([
+        "1:40 0",
+        "5G 63",
+        "Okuluma — To bite",
+        "4.01UbUtO lunnuma — I have a stomachache.",
+        "5.0mutwe gunnuma — I have a headache.",
+        "Learn Luganda with Arnold",
+        "Reply",
+        "1x",
+    ])
+    lines = cleaned.splitlines()
+    assert lines == [
+        "Okuluma — To bite",
+        "4. Olubuto lunnuma — I have a stomachache.",
+        "5. Omutwe gunnuma — I have a headache.",
+    ]
+
+
+def test_parse_clans_html_extracts_leaders_totems_and_mottos():
+    from corpus.ingest_clans import parse_clans_html
+
+    sample_html = """
+    <html><body>
+      <p>The kingdom has more than 50 clans. The heads are Abataka.</p>
+      <a class="card-clan" href="https://buganda.or.ug/clan/ffumbe-clan/">
+        <h4>Ffumbe Clan</h4>
+        <dl>
+          <dt>Clan leader</dt><dd>Omutaka Walusimbi</dd>
+          <dt>Totem</dt><dd>Ffumbe</dd>
+        </dl>
+        <p class="card-clan-motto">Kasolo ki? Ffumbe.</p>
+      </a>
+      <a class="card-clan" href="/clan/lukato-clan/">
+        <h4>Lukato Clan</h4>
+        <dl>
+          <dt>Clan leader</dt><dd>Omutaka Magunda</dd>
+          <dt>Totem</dt><dd>Lukato</dd>
+        </dl>
+      </a>
+    </body></html>
+    """
+    intro, clans = parse_clans_html(sample_html)
+    assert "Abataka" in intro
+    assert len(clans) == 2
+    assert clans[0]["leader"] == "Omutaka Walusimbi"
+    assert clans[0]["totem"] == "Ffumbe"
+    assert "Kasolo ki?" in clans[0]["motto"]
+    assert clans[1]["url"] == "https://buganda.or.ug/clan/lukato-clan/"
+    assert clans[1]["motto"] == ""
+    assert all(c["verified"] is False for c in clans)
+
+
+def test_clan_lexicon_bridges_luganda_and_english_queries():
+    from app.knowledge import _match_expr
+
+    expr = _match_expr("Omuziro n'omubala gw'ekika kya Ffumbe")
+    assert '"totem"' in expr
+    assert '"motto"' in expr
+    assert '"clan"' in expr
+
+
+def test_parse_cultural_article_html_extracts_clean_prose_and_drops_nav():
+    from corpus.ingest_clans import parse_cultural_article_html
+
+    sample_html = """
+    <html><body>
+      <nav><p>Quick links</p></nav>
+      <main>
+        <h1>History of Buganda</h1>
+        <h2>Origins and Founding</h2>
+        <p>Oral tradition holds that Kabaka Kintu defeated Bemba Musota and became Ssaabataka.</p>
+        <p>Bulange House, Kabaka Anjagala Road</p>
+      </main>
+      <footer><p>Copyright Buganda Kingdom</p></footer>
+    </body></html>
+    """
+    doc = parse_cultural_article_html(sample_html, "https://buganda.or.ug/history-of-buganda/")
+    assert doc["title"] == "History of Buganda"
+    assert "Kabaka Kintu" in doc["text"]
+    assert "Origins and Founding" in doc["text"]
+    assert "Quick links" not in doc["text"]
+    assert "Bulange House" not in doc["text"]
+    assert doc["verified"] is False
+
+
+def test_history_and_names_lexicon_bridge():
+    from app.knowledge import _match_expr
+
+    expr = _match_expr("Ebyafaayo by'Obwakabaka ne amannya g'Abalangira")
+    assert '"history"' in expr
+    assert '"kingdom"' in expr
+    assert '"names"' in expr
+
+
+def test_clean_nsimbi_page_strips_tone_umlauts_and_fixes_kerning():
+    from corpus.ocr_pdf import clean_nsimbi_page
+
+    cleaned = clean_nsimbi_page([
+        "(Name) (Clan) TOTEM",
+        "Kigumbä Baffumbe n 'Abenkima Civet cat, Monkey",
+        "Kyoteekå Bannamuggoona Crow",
+        "Kij j ambfi Bammamba Lung—fish",
+    ])
+    assert "Kigumba Baffumbe n'Abenkima" in cleaned
+    assert "Kyoteeka Bannamuggoona Crow" in cleaned
+    assert "Kijjambfi Bammamba Lung-fish" in cleaned
+    assert "ä" not in cleaned
+    assert "å" not in cleaned

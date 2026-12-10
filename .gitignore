@@ -20,6 +20,9 @@ voice/out/
 bayibuli/
 textbooks/
 newspapers/
+screenshots/
+archive_pre1947/
+clans/
 
 # dataset/segment backups created by clean_dataset + review apply
 *.bak
