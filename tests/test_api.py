@@ -336,3 +336,12 @@ def test_seed_set_covers_letter_and_time_topics():
     assert "time-convention" in topics
     # every added record keeps the honest flag
     assert all(r.get("verified") is False for r in records if "letter" in str(r.get("topic")))
+
+
+def test_prompt_forbids_inventing_clan_facts_and_english_glosses_for_luganda():
+    from app.prompts import build_system_prompt  # noqa: PLC0415
+
+    prompt = build_system_prompt()
+    assert "answered ONLY from the FACTS" in prompt
+    assert "Never invent a clan's head" in prompt
+    assert "Never add an English summary" in prompt
