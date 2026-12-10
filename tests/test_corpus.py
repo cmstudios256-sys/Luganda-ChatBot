@@ -493,3 +493,36 @@ def test_clean_nsimbi_page_strips_tone_umlauts_and_fixes_kerning():
     assert "Kijjambfi Bammamba Lung-fish" in cleaned
     assert "ä" not in cleaned
     assert "å" not in cleaned
+
+
+def test_merge_clan_csv_fills_attested_omutaka_and_aliases(tmp_path):
+    from corpus.ingest_clans import merge_clan_csv
+
+    csv_path = tmp_path / "needed.csv"
+    csv_path.write_text(
+        "\ufeffclan,omuziro_en,boys_list,girls_list,omutaka,obutaka,have_photo,notes\n"
+        "Mutima Muyanja,heart,no,no,,,no,\n"
+        "Nnamungoona,pied crow,no,no,,,no,\n"
+        "Nakinsige,cordon-bleu finch,no,no,,,no,\n"
+        "Kkobe,air potato,no,no,,,no,\n",
+        encoding="utf-8",
+    )
+    clans_jsonl = tmp_path / "buganda_clans.jsonl"
+    clans_jsonl.write_text(
+        "\n".join([
+            json.dumps({"name": "Mutima Omuyanja Clan", "leader": "Omutaka Namugera Kakeeto", "motto": "Gutujja!"}),
+            json.dumps({"name": "Namungoona Clan", "leader": "Omutaka Kajjabwonga", "motto": ""}),
+            json.dumps({"name": "Nnyonyi Nakinsige Clan", "leader": "Omutaka Kyeyune", "motto": ""}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    master_out = tmp_path / "clans_master.csv"
+    rows, stats = merge_clan_csv(csv_path, clans_jsonl, master_out)
+    assert stats["rows"] == 4
+    assert stats["filled_omutaka"] == 3
+    assert rows[0]["omutaka"] == "Omutaka Namugera Kakeeto"
+    assert rows[0]["notes"] == "Omubala: Gutujja!"
+    assert rows[1]["omutaka"] == "Omutaka Kajjabwonga"
+    assert rows[2]["omutaka"] == "Omutaka Kyeyune"
+    assert rows[3]["omutaka"] == ""
+    assert master_out.exists()

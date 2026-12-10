@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -25,6 +27,20 @@ DEFAULT_CULTURAL_URLS = [
     "https://www.achieveglobalsafaris.com/clans-of-buganda/",
 ]
 _NAV_STOP = {"skip to content", "quick links", "book a safari", "home", "language", "to top"}
+_CLAN_ALIASES = {
+    "mutima muyanja": "mutima omuyanja",
+    "nnamungoona": "namungoona",
+    "nakinsige": "nnyonyi nakinsige",
+}
+_CSV_FIELDS = [
+    "clan", "omuziro_en", "boys_list", "girls_list",
+    "omutaka", "obutaka", "have_photo", "notes",
+]
+
+
+def _norm_clan(name: str) -> str:
+    s = re.sub(r"\s+clan$", "", " ".join(name.lower().split()))
+    return _CLAN_ALIASES.get(s, s)
 
 
 def parse_clans_html(raw_html: str, base_url: str = DEFAULT_URL) -> tuple[str, list[dict]]:
@@ -286,6 +302,101 @@ def save_and_index_cultural_pages(
     }
 
 
+def merge_clan_csv(
+    csv_path: Path,
+    clans_jsonl: Path,
+    master_out: Path,
+) -> tuple[list[dict], dict]:
+    """Enrich master 52-clan CSV with attested Omutaka leaders and mottos."""
+    by_key: dict[str, dict] = {}
+    if clans_jsonl.exists():
+        with clans_jsonl.open(encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    rec = json.loads(line)
+                    by_key[_norm_clan(rec.get("name", ""))] = rec
+
+    enriched: list[dict] = []
+    filled_omutaka = 0
+    with csv_path.open(encoding="utf-8-sig", newline="") as fh:
+        for raw in csv.DictReader(fh):
+            row = {k: (raw.get(k) or "").strip() for k in _CSV_FIELDS}
+            if not row["clan"]:
+                continue
+            match = by_key.get(_norm_clan(row["clan"]))
+            if match:
+                if not row["omutaka"] and match.get("leader"):
+                    row["omutaka"] = match["leader"]
+                    filled_omutaka += 1
+                if not row["notes"] and match.get("motto"):
+                    row["notes"] = f"Omubala: {match['motto']}"
+            enriched.append(row)
+
+    master_out.parent.mkdir(parents=True, exist_ok=True)
+    with master_out.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=_CSV_FIELDS)
+        writer.writeheader()
+        writer.writerows(enriched)
+
+    return enriched, {
+        "rows": len(enriched),
+        "filled_omutaka": filled_omutaka,
+        "master_csv": str(master_out),
+    }
+
+
+def index_clan_csv_into_kb(rows: list[dict], source_tag: str = "clans/needed.csv") -> dict:
+    """Idempotently add the 52-clan master table and per-clan totem cards to FTS5 KB."""
+    from app.knowledge import _conn, add_document  # noqa: PLC0415
+
+    with _conn() as conn:
+        existing = {
+            r["source"] for r in conn.execute("SELECT DISTINCT source FROM documents").fetchall()
+        }
+
+    added = 0
+    master_src = f"csv:{source_tag}#master"
+    if rows and master_src not in existing:
+        master_lines = []
+        for r in rows:
+            line = f"- {r['clan']} Clan — Totem (Omuziro): {r['omuziro_en']}"
+            if r.get("omutaka"):
+                line += f" | Clan leader (Omutaka): {r['omutaka']}"
+            master_lines.append(line)
+        add_document(
+            title="Buganda 52 Clans and English Totems Master Table (Ebika n'Emiziro)",
+            text="\n".join(master_lines),
+            source=master_src,
+        )
+        existing.add(master_src)
+        added += 1
+
+    for r in rows:
+        slug = re.sub(r"[^a-z0-9]+", "-", r["clan"].lower()).strip("-")
+        src = f"csv:{source_tag}#{slug}"
+        if src in existing:
+            continue
+        lines = [
+            f"{r['clan']} Clan",
+            f"Totem (Omuziro): {r['omuziro_en']}",
+        ]
+        if r.get("omutaka"):
+            lines.append(f"Clan leader (Omutaka): {r['omutaka']}")
+        if r.get("obutaka"):
+            lines.append(f"Ancestral seat (Obutaka): {r['obutaka']}")
+        if r.get("notes"):
+            lines.append(r["notes"])
+        add_document(
+            title=f"{r['clan']} Clan — Totem: {r['omuziro_en']}",
+            text="\n".join(lines),
+            source=src,
+        )
+        existing.add(src)
+        added += 1
+
+    return {"kb_csv_docs_added": added}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--url", default=DEFAULT_URL)
@@ -294,34 +405,49 @@ def main() -> int:
     ap.add_argument("--extra-urls", nargs="*", default=DEFAULT_CULTURAL_URLS)
     ap.add_argument("--no-extra-urls", action="store_true")
     ap.add_argument("--cultural-out", default="clans/buganda_cultural_pages.jsonl")
+    ap.add_argument("--clan-csv", default="clans/needed.csv")
+    ap.add_argument("--master-csv-out", default="clans/clans_master.csv")
+    ap.add_argument("--csv-only", action="store_true")
     ap.add_argument("--push-kb", action="store_true")
     args = ap.parse_args()
 
-    intro, clans = fetch_clans(args.url)
-    if not clans:
-        print("No clans parsed from page.", file=sys.stderr)
-        return 1
+    if not args.csv_only:
+        intro, clans = fetch_clans(args.url)
+        if not clans:
+            print("No clans parsed from page.", file=sys.stderr)
+            return 1
 
-    res = save_and_ingest_clans(
-        intro,
-        clans,
-        url=args.url,
-        raw_out=Path(args.raw_out),
-        seg_name=args.out,
-    )
-    print(f"Parsed {res['clans_parsed']} clan(s) -> {res['raw_path']}")
-    if args.push_kb:
-        kb_res = index_clans_into_kb(intro, clans, url=args.url)
-        print(f"KB indexed: {kb_res}")
-
-    if not args.no_extra_urls and args.extra_urls:
-        pages = fetch_cultural_pages(args.extra_urls)
-        cult_res = save_and_index_cultural_pages(
-            pages,
-            raw_out=Path(args.cultural_out),
-            push_kb=args.push_kb,
+        res = save_and_ingest_clans(
+            intro,
+            clans,
+            url=args.url,
+            raw_out=Path(args.raw_out),
+            seg_name=args.out,
         )
-        print(f"Cultural pages: {cult_res} -> {args.cultural_out}")
+        print(f"Parsed {res['clans_parsed']} clan(s) -> {res['raw_path']}")
+        if args.push_kb:
+            kb_res = index_clans_into_kb(intro, clans, url=args.url)
+            print(f"KB indexed: {kb_res}")
+
+        if not args.no_extra_urls and args.extra_urls:
+            pages = fetch_cultural_pages(args.extra_urls)
+            cult_res = save_and_index_cultural_pages(
+                pages,
+                raw_out=Path(args.cultural_out),
+                push_kb=args.push_kb,
+            )
+            print(f"Cultural pages: {cult_res} -> {args.cultural_out}")
+
+    clan_csv = Path(args.clan_csv)
+    if clan_csv.exists():
+        rows, csv_stats = merge_clan_csv(clan_csv, Path(args.raw_out), Path(args.master_csv_out))
+        print(f"Clan CSV merged: {csv_stats}")
+        if args.push_kb:
+            kb_csv_res = index_clan_csv_into_kb(rows, source_tag=str(clan_csv).replace("\\", "/"))
+            print(f"KB CSV indexed: {kb_csv_res}")
+    elif args.csv_only:
+        print(f"--csv-only set but {clan_csv} does not exist.", file=sys.stderr)
+        return 1
     return 0
 
 
