@@ -526,3 +526,40 @@ def test_merge_clan_csv_fills_attested_omutaka_and_aliases(tmp_path):
     assert rows[2]["omutaka"] == "Omutaka Kyeyune"
     assert rows[3]["omutaka"] == ""
     assert master_out.exists()
+
+
+def test_parse_clan_name_card_and_profile_card():
+    from corpus.ocr_clan_screenshots import parse_clan_screenshot
+
+    names = parse_clan_screenshot([
+        "AMANNYA GA'BAWALA MIJ FFIJMBE FAMILY",
+        "1. NAKIGEZI 2. NANTEZA",
+        "3. NAKAWEESA",
+    ], "a.png")
+    assert names["type"] == "names" and names["gender"] == "girls"
+    assert names["clan"] == "ffumbe"
+    assert names["names"] == ["Nakigezi", "Nanteza", "Nakaweesa"]
+    assert names["verified"] is False
+
+    prof = parse_clan_screenshot([
+        "AKASIMBA CLAN",
+        "OMUZIRO............AKASIMBA",
+        "AKABBIRO...........NGO",
+        "AKASOLYA........KYANGO, MAWOKOTA, MPIGI",
+        "OWAKASOLYA....OMUTAKA CEASER BUYONDO MITI",
+        "OMUBALA",
+        "1. KABABEMBE",
+    ], "b.png")
+    assert prof["type"] == "profile" and prof["clan"] == "kasimba"
+    assert prof["akabbiro"] == "NGO" and prof["obutaka"].startswith("KYANGO")
+    assert prof["omutaka"].startswith("OMUTAKA CEASER")
+    assert "KABABEMBE" in prof["omubala"]
+    assert prof["verified"] is False
+
+
+def test_multi_clan_page_is_reference_only():
+    from corpus.ocr_clan_screenshots import parse_clan_screenshot
+
+    r = parse_clan_screenshot(["NTE CLAN", "OMUTAKA: KATONGOLE", "AKABBIRO: NTE", "NJAZA CLAN",
+                               "OMUTAKA: KITANDA", "OMUBALA: x"], "c.png")
+    assert r["type"] == "reference" and "omutaka" not in r
