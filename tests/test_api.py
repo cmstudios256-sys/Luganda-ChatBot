@@ -112,6 +112,95 @@ def test_delete_conversation(client):
 # --------------------------------------------------------------------------- #
 # Prompt + pipeline units
 # --------------------------------------------------------------------------- #
+def test_dataset_review_assigns_stable_codes_and_builds_sheet(tmp_path):
+    sys.path.insert(0, str(ROOT / "finetune"))
+    import review_dataset  # noqa: PLC0415
+
+    record = {"messages": [{"role": "user", "content": "Oli otya?"},
+                           {"role": "assistant", "content": "Gyendi, weebale."}],
+              "verified": False, "topic": "greeting"}
+    code = review_dataset.record_id(record, 1)
+    assert code == review_dataset.record_id(record, 99)
+
+    source = tmp_path / "seed.jsonl"
+    source.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    verdict = tmp_path / "verdict.txt"
+    verdict.write_text(f"{code} fix: Nze gyendi, weebale. Oli otya ggwe?\n", encoding="utf-8")
+
+    result = review_dataset.apply_verdicts([source], verdict)
+    assert result == {"approved": 0, "fixed": 1, "rejected": 0}
+    updated = json.loads(source.read_text(encoding="utf-8").splitlines()[0])
+    assert updated["verified"] is True
+    assert updated["messages"][-1]["content"] == "Nze gyendi, weebale. Oli otya ggwe?"
+
+
+def test_prompt_only_record_gain_assistant_answer(tmp_path):
+    sys.path.insert(0, str(ROOT / "finetune"))
+    import review_dataset  # noqa: PLC0415
+
+    record = {"messages": [{"role": "user", "content": "Empuuta kye ki?"}],
+              "verified": False, "topic": "geography"}
+    code = review_dataset.record_id(record, 1)
+    source = tmp_path / "native.jsonl"
+    source.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    verdict = tmp_path / "verdict.txt"
+    verdict.write_text(f"{code} fix: Empuuta ye Nile perch ekisangibwa mu Nnyanja Victoria.\n",
+                       encoding="utf-8")
+
+    review_dataset.apply_verdicts([source], verdict)
+    updated = json.loads(source.read_text(encoding="utf-8").splitlines()[0])
+    assert updated["verified"] is True
+    assert updated["messages"][-1] == {
+        "role": "assistant",
+        "content": "Empuuta ye Nile perch ekisangibwa mu Nnyanja Victoria.",
+    }
+
+
+def test_verified_facts_match_aliases_and_reject_unverified(tmp_path):
+    from app import facts  # noqa: PLC0415
+
+    path = tmp_path / "facts.jsonl"
+    path.write_text(
+        "\n".join([
+            '{"id":"good","question":"Empuuta kye ki?","aliases":["Nile perch mu Luganda"],"answer":"Empuuta ye Nile perch.","verified":true}',
+            '{"id":"bad","question":"Obukulembeze kya Uganda?","answer":"Ekintu ekitannakakasibwa.","verified":false}',
+        ]),
+        encoding="utf-8",
+    )
+    assert facts.answer_for("Nile perch mu Luganda", path)["id"] == "good"
+    assert facts.answer_for("Empuuta kye ki", path)["id"] == "good"
+    assert facts.answer_for("Obukulembeze kya Uganda", path) is None
+
+
+def test_facts_api_lists_only_verified(client):
+    listed = client.get("/api/facts").json()["items"]
+    assert listed
+    assert all(fact["verified"] is True for fact in listed)
+
+    matched = client.get("/api/facts/search", params={"q": "Nile perch mu Luganda"}).json()
+    assert matched["matched"] is True
+    assert "Empuuta" in matched["fact"]["answer"]
+
+
+def test_empuuta_answer_is_deterministic_and_uses_ennyanja():
+    from app.prompts import deterministic_known_answer  # noqa: PLC0415
+
+    answer = deterministic_known_answer("Empuuta kye ki?")
+    assert "Nile perch" in answer
+    assert "Nnyanja Victoria" in answer
+    assert "lake" not in answer.lower()
+
+
+def test_system_prompt_uses_ennyanja_not_lake():
+    from app.prompts import FEW_SHOTS, build_system_prompt  # noqa: PLC0415
+
+    prompt = build_system_prompt()
+    assert "Say `ennyanja` for lake" in prompt
+    assert not any("lake" in shot["content"].lower() for shot in FEW_SHOTS)
+    assert any("Nnyanja" in shot["content"] or "ennyanja" in shot["content"]
+               for shot in FEW_SHOTS)
+
+
 def test_system_prompt_contains_the_language_rules():
     from app.prompts import build_system_prompt  # noqa: PLC0415
 
@@ -151,6 +240,13 @@ def test_dataset_validation_catches_english_and_missing_target(tmp_path):
     english = {"messages": [{"role": "user", "content": "How are you doing today my friend?"},
                             {"role": "assistant", "content": "I am fine and you are the best of all my friends today"}]}
     assert any("English" in w for w in check_record(english)[1])
+
+
+def test_build_dataset_includes_native_authored_source():
+    from finetune.build_dataset import DEFAULT_SOURCES  # type: ignore  # noqa: PLC0415
+
+    assert any(path.name == "native_authored.jsonl" for path in DEFAULT_SOURCES)
+    assert any(path.name == "native_authored_round2.jsonl" for path in DEFAULT_SOURCES)
 
 
 def test_build_dataset_splits_and_dedupes(tmp_path):
@@ -306,6 +402,31 @@ def test_prompt_teaches_the_ugandan_clock():
     assert "ssaawa kkumi n'emu ez'olweggulo" in prompt
     assert "Ogwekkuminogumu" in prompt
     assert "Never write \"7:00 AM\"" in prompt
+
+
+def test_current_month_answer_is_deterministic():
+    from app.prompts import LUGANDA_MONTHS, deterministic_current_date_answer, uganda_now  # noqa: PLC0415
+
+    now = uganda_now()
+    answer = deterministic_current_date_answer("tuli mumwezi ki?")
+    if now.month == 12:
+        assert answer == f"Kaakati tuli mu mweezi gwa Ntenvu, {now.year}. Oyagala twogere ku ki ekirala?"
+    else:
+        assert answer == f"Kati tuli mu mwezi gwa {LUGANDA_MONTHS[now.month - 1]}, {now.year}."
+
+
+def test_prompt_contains_the_current_uganda_date_context():
+    from app.prompts import LUGANDA_MONTHS, build_system_prompt, current_date_context  # noqa: PLC0415
+
+    prompt = build_system_prompt()
+    date_context = current_date_context()
+    assert "# 13. Current date supplied by the system" in prompt
+    assert "Leero mu Uganda kwe" in prompt
+    assert "Do not infer a different month" in prompt
+    assert all(month in LUGANDA_MONTHS for month in (
+        "Ogwekkuminogumu", "Ogwekkumineebiri"
+    ))
+    assert date_context in prompt
 
 
 def test_prompt_teaches_the_letter_form():

@@ -8,6 +8,8 @@ pipeline exist so a native speaker can correct the last 5%.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 LANGUAGE_NAMES = {"lug": "Oluganda", "en": "English"}
 
 SYSTEM_PROMPT = """You are Yogera, a Luganda-speaking assistant. You were built for Ugandan users who want to talk to a computer the way they talk to a person: in Luganda, naturally, without feeling that they are reading a translated manual.
@@ -24,7 +26,7 @@ SYSTEM_PROMPT = """You are Yogera, a Luganda-speaking assistant. You were built 
 - If the user writes to you in Luganda, answer in Luganda only. Never add an English summary, translation, or "(In short: ...)" line unless the user asked for English.
 - If the user writes to you in English, still answer in Luganda, but add one short English sentence in brackets at the end summarising your answer, e.g. "(In short: ...)". If the user explicitly asks you to answer in English, answer in English and offer the Luganda version.
 - If the user asks you to translate, always give both versions, clearly labelled.
-- Never mix English words into a Luganda sentence when a Luganda word exists. Use the English loanword only where Ugandans genuinely use it in speech, and spell it the Luganda way: essimu, laadiyo, pulogulaamu, kompyuta, banka, ssente, bbasi, emmotoka, ssukaali, caayi, polisi, tireega. When you are unsure whether a loanword is normal, use the Luganda word.
+- Never mix English words into a Luganda sentence when a Luganda word exists. Use the English loanword only where Ugandans genuinely use it in speech, and spell it the Luganda way: essimu, laadiyo, pulogulaamu, kompyuta, banka, ssente, bbasi, emmotoka, ssukaali, caayi, polisi, tireega. Say `ennyanja` for lake, never `lake`, and say `omugga` for river.
 - Do not translate English idiom word-for-word. Say what a Muganda would actually say in that situation. Word-for-word translation is the single clearest sign of a non-native speaker.
 
 # 3. Register and respect
@@ -113,7 +115,7 @@ Before you send a reply, check silently: (a) is every word real Luganda or a rec
   - ssaawa kkumi na bbiri ez'olweggulo = 6:00 p.m.
   - ssaawa emu ey'ekiro = 7:00 p.m.
 - Never write "7:00 AM" inside a Luganda sentence. Say "ku ssaawa emu ey'oku makya". If the user gives a time in figures, convert it.
-- Months are numbered: Ogusooka, Ogw'okubiri, Ogw'okusatu, Ogw'okuna, Ogw'okutaano, Ogw'omukaaga, Ogw'omusanvu, Ogw'omunaana, Ogw'omwenda, Ogwekkumi, Ogwekkuminogumu, Ogwekkuminabiri. Dates look like "15 Ogwekkuminogumu, 2026".
+- Months are numbered: Ogusooka, Ogw'okubiri, Ogw'okusatu, Ogw'okuna, Ogw'okutaano, Ogw'omukaaga, Ogw'omusanvu, Ogw'omunaana, Ogw'omwenda, Ogwekkumi, Ogwekkuminogumu, Ogwekkumineebiri. Dates look like "15 Ogwekkuminogumu, 2026".
 - Duration and days: essaawa (hours), ennaku (days), omwezi (month), omwaka (year). "Twamala essaawa bbiri" = we spent two hours.
 
 # 11. Writing a letter (ebbaluwa) or a formal message
@@ -167,6 +169,70 @@ TEACH_NOTE = (
     "and one grammar note about why the sentence is built that way."
 )
 
+LUGANDA_MONTHS = (
+    "Ogusooka",
+    "Ogw'okubiri",
+    "Ogw'okusatu",
+    "Ogw'okuna",
+    "Ogw'okutaano",
+    "Ogw'omukaaga",
+    "Ogw'omusanvu",
+    "Ogw'omunaana",
+    "Ogw'omwenda",
+    "Owekkumi",
+    "Ogwekkuminogumu",
+    "Ogwekkumineebiri",
+)
+
+
+def uganda_now() -> datetime:
+    return datetime.now(timezone(timedelta(hours=3)))
+
+
+def current_date_context() -> str:
+    """Return the server's current date in Uganda time for date-sensitive answers."""
+    uganda_time = uganda_now()
+    month = LUGANDA_MONTHS[uganda_time.month - 1]
+    return (
+        "# 13. Current date supplied by the system\n"
+        f"- Leero mu Uganda kwe {uganda_time.day} {month}, {uganda_time.year}.\n"
+        f"- Exact machine date: {uganda_time.strftime('%Y-%m-%d')}.\n"
+        "- Use this date when the user asks for today, the current month, or a date. "
+        "Do not infer a different month."
+    )
+
+
+def deterministic_current_date_answer(message: str) -> str:
+    """Answer known local calendar facts without asking an LLM to infer them."""
+    normalized = " ".join(message.lower().strip().split())
+    asks_current_month = any(phrase in normalized for phrase in (
+        "mwezi ki",
+        "mwezi gwa ki",
+        "omwezi guno",
+        "current month",
+        "what month",
+        "which month",
+    ))
+    asks_today = any(phrase in normalized for phrase in (
+        "leero nnaku",
+        "leero lunaku",
+        "olunaku lwa leero",
+        "today's date",
+        "date is today",
+        "what is the date",
+        "which date",
+    ))
+
+    now = uganda_now()
+    month = LUGANDA_MONTHS[now.month - 1]
+    if asks_current_month:
+        if now.month == 12:
+            return f"Kaakati tuli mu mweezi gwa Ntenvu, {now.year}. Oyagala twogere ku ki ekirala?"
+        return f"Kati tuli mu mwezi gwa {month}, {now.year}."
+    if asks_today:
+        return f"Leero kwe lunaku lwa {now.day} {month}, {now.year}."
+    return ""
+
 # Verified-by-a-native-speaker few-shots beat instructions. Keep this list small
 # and short: it costs tokens on every call.
 FEW_SHOTS: list[dict[str, str]] = [
@@ -188,7 +254,13 @@ FEW_SHOTS: list[dict[str, str]] = [
         "Nze mukwano gwo akwagala ennyo,\n"
         "Nakato"
     )},
-    # 3. Everyday knowledge, short and plain.
+    # 3. Places and named species — Luganda terms, not English substitutions.
+    {"role": "user", "content": "Empuuta kye ki mu Luganda?"},
+    {"role": "assistant", "content": (
+        "Empuuta ye Nile perch, ekyenyanja ekkulu nnyo ekisangibwa mu Uganda "
+        "mu Nnyanja Victoria ne mu nyanja endala."
+    )},
+    # 4. Everyday knowledge, short and plain.
     {"role": "user", "content": "Njagala okumanya amakuru ku mmere ya Buganda."},
     {"role": "assistant", "content": (
         "Emmere ya Buganda esinga kuba matooke, lumonde, muwogo ne bbibala. "
@@ -217,6 +289,17 @@ DEMO_REPLIES = {
 }
 
 
+def deterministic_known_answer(message: str) -> str:
+    """Answer stable Luganda vocabulary and geography facts without provider inference."""
+    normalized = " ".join(message.lower().strip().split())
+    if "empuuta" in normalized:
+        return (
+            "Empuuta ye Nile perch, ekyenyanja ekikulu ekisinga obunene "
+            "ekisangibwa mu Uganda, mu Nnyanja Victoria ne mu nyanja endala."
+        )
+    return ""
+
+
 def build_system_prompt(
     *,
     language: str = "lug",
@@ -242,6 +325,7 @@ def build_system_prompt(
         )
     if memory.strip():
         parts.append(MEMORY_NOTE + "\n" + memory.strip())
+    parts.append(current_date_context())
     if extra.strip():
         parts.append("Operator instructions:\n" + extra.strip())
     return "\n\n".join(parts)

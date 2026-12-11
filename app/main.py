@@ -16,9 +16,13 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import knowledge, store
+from . import facts, knowledge, store
 from .config import ROOT, SETTINGS, WEB_DIR
-from .prompts import FEW_SHOTS, build_system_prompt
+from .prompts import (
+    FEW_SHOTS,
+    build_system_prompt,
+    deterministic_current_date_answer,
+)
 from .providers import ProviderError, get_provider, provider_status
 
 app = FastAPI(title="Yogera — Luganda Chatbot", version="1.0.0")
@@ -88,6 +92,17 @@ async def read_settings():
     return provider_status()
 
 
+@app.get("/api/facts")
+async def list_facts():
+    return {"items": facts.list_verified_facts()}
+
+
+@app.get("/api/facts/search")
+async def search_facts(q: str):
+    matched = facts.answer_for(q)
+    return {"matched": matched is not None, "fact": matched}
+
+
 @app.post("/api/settings")
 async def update_settings(payload: SettingsRequest):
     """Runtime override so you can test a key without restarting the server.
@@ -140,6 +155,8 @@ async def chat(req: ChatRequest, request: Request):
     store.touch_conversation(conv_id, title=req.message.strip()[:60])
 
     context = knowledge.build_context(req.message)
+    fact = facts.answer_for(req.message)
+    known_answer = deterministic_current_date_answer(req.message) or (fact or {}).get("answer", "")
     system = build_system_prompt(
         language=req.language,
         register=req.tone,
@@ -166,16 +183,20 @@ async def chat(req: ChatRequest, request: Request):
         started = time.perf_counter()
         parts: list[str] = []
         try:
-            async for piece in provider.stream(
-                history,
-                system=system,
-                temperature=req.temperature if req.temperature is not None else SETTINGS.temperature,
-                max_tokens=SETTINGS.max_tokens,
-            ):
-                parts.append(piece)
-                yield _sse("delta", {"text": piece})
-                if await request.is_disconnected():
-                    break
+            if known_answer:
+                parts.append(known_answer)
+                yield _sse("delta", {"text": known_answer})
+            else:
+                async for piece in provider.stream(
+                    history,
+                    system=system,
+                    temperature=req.temperature if req.temperature is not None else SETTINGS.temperature,
+                    max_tokens=SETTINGS.max_tokens,
+                ):
+                    parts.append(piece)
+                    yield _sse("delta", {"text": piece})
+                    if await request.is_disconnected():
+                        break
         except ProviderError as exc:
             yield _sse("error", {"message": str(exc), "kind": "provider"})
         except Exception as exc:  # network, DNS, timeout...
@@ -217,23 +238,28 @@ async def chat_sync(req: ChatRequest):
     store.touch_conversation(conv_id, title=req.message.strip()[:60])
     provider = get_provider()
     context = knowledge.build_context(req.message)
+    fact = facts.answer_for(req.message)
+    known_answer = deterministic_current_date_answer(req.message) or (fact or {}).get("answer", "")
     started = time.perf_counter()
     try:
         history = store.history_for_model(conv_id)
-        if SETTINGS.use_few_shots:
-            history = [*FEW_SHOTS, *history]
-        text = await provider.complete(
-            history,
-            system=build_system_prompt(
-                language=req.language,
-                register=req.tone,
-                teach_mode=req.teach_mode,
-                english_gloss=req.english_gloss,
-                memory=context["prompt_block"],
-            ),
-            temperature=req.temperature if req.temperature is not None else SETTINGS.temperature,
-            max_tokens=SETTINGS.max_tokens,
-        )
+        if known_answer:
+            text = known_answer
+        else:
+            if SETTINGS.use_few_shots:
+                history = [*FEW_SHOTS, *history]
+            text = await provider.complete(
+                history,
+                system=build_system_prompt(
+                    language=req.language,
+                    register=req.tone,
+                    teach_mode=req.teach_mode,
+                    english_gloss=req.english_gloss,
+                    memory=context["prompt_block"],
+                ),
+                temperature=req.temperature if req.temperature is not None else SETTINGS.temperature,
+                max_tokens=SETTINGS.max_tokens,
+            )
     except (ProviderError, Exception) as exc:  # noqa: BLE001
         raise HTTPException(502, f"provider error: {exc}")
     latency = int((time.perf_counter() - started) * 1000)

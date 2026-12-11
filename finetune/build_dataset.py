@@ -33,7 +33,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 OUT = ROOT / "out"
-DEFAULT_SOURCES = [DATA / "seed_luganda.jsonl"]
+DEFAULT_SOURCES = [
+    DATA / "seed_luganda.jsonl",
+    DATA / "native_authored.jsonl",
+    DATA / "native_authored_round2.jsonl",
+]
 GLOB_SOURCES = [DATA / "ingested", DATA / "exported"]
 
 
